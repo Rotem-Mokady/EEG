@@ -27,15 +27,54 @@ import pandas as pd
 
 EXTERNAL_PARTICIPANT_ID_COLUMN_NAME = 'external_participant_id'
 
+# ---------------------------------------------------------------------------
+# Labs (sites)
+# ---------------------------------------------------------------------------
+# Dataset code (as written in the EEG features file) -> lab name used everywhere in the analysis
+LABS_TO_NAMES = {
+    'ds007526': 'LEMON',
+    'ds004584': 'Iowa',
+    'ds003490': 'UNM',
+    'ds002778': 'UCSD',
+    'pehj9': 'Turku',
+}
+# Other spellings of a dataset code found in the raw files -> the code used in LABS_TO_NAMES
+DATASET_ALIASES = {
+    'turku_osf-pehj9': 'pehj9',   # how Turku is written in participants.csv
+}
+EXTERNAL_ID_SEPARATOR = '_'
+
+
+def normalize_dataset_code(code: str) -> str:
+    """Map an alternative spelling of a dataset code (see DATASET_ALIASES) to its standard code."""
+    return DATASET_ALIASES.get(code, code)
+
+
+def site_from_id(ext_id: str) -> str:
+    """Lab name of a subject, read from its external ID ('LEMON_001' -> 'LEMON')."""
+    return ext_id.split(EXTERNAL_ID_SEPARATOR, 1)[0]
+
 
 # ---------------------------------------------------------------------------
 # Helper functions (section 3.1)
 # ---------------------------------------------------------------------------
 def create_external_participant_id(df: pd.DataFrame, lab_column_name: str, internal_participant_id_column_name: str):
+    """
+    Replace the lab and the lab's own subject ID with one unique ID: '<lab name>_<subject>'.
+
+    e.g. ('ds007526', 'sub-001') -> 'LEMON_001',  ('ds002778', 'sub-hc1') -> 'UCSD_hc1',
+         ('turku_osf-pehj9', 'sub-01') -> 'Turku_01'.
+    Subject numbering restarts in every lab, so the subject ID alone is not unique.
+    """
+    codes = df[lab_column_name].map(normalize_dataset_code)
+    unknown = sorted(set(codes) - set(LABS_TO_NAMES))
+    if unknown:
+        raise ValueError(f'Unknown dataset code(s) {unknown}: add them to LABS_TO_NAMES (or DATASET_ALIASES).')
+
     df[EXTERNAL_PARTICIPANT_ID_COLUMN_NAME] = (
-        df[lab_column_name].apply(lambda d: d.replace('ds00', '')) +
+        codes.map(LABS_TO_NAMES) + EXTERNAL_ID_SEPARATOR +
         df[internal_participant_id_column_name].apply(lambda d: d.replace('sub-', ''))
-    ).astype('int64')
+    )
     df_without_previous_fields = df.drop([lab_column_name, internal_participant_id_column_name], axis=1)
 
     return df_without_previous_fields
@@ -135,6 +174,10 @@ class EEGDataPreparer:
             self.participants_df, lab_column_name='dataset', internal_participant_id_column_name='participant_id'
         ).drop(['source_subject_id'], axis=1).set_index(EXTERNAL_PARTICIPANT_ID_COLUMN_NAME)
 
+        duplicated = self.participants_df_with_ext_id.index[self.participants_df_with_ext_id.index.duplicated()]
+        if len(duplicated):
+            raise ValueError(f'Duplicated participants: {sorted(set(duplicated))}')
+
         return self.participants_df_with_ext_id
 
     # 3.3 -------------------------------------------------------------------
@@ -205,12 +248,19 @@ class EEGDataPreparer:
             'n_subjects': full_df.index.nunique(),
             'subjects_without_eeg': not_in_eeg.tolist(),
             'subjects_without_clinical_data': not_in_participants.tolist(),
+            'subjects_per_site': full_df.index.unique().map(site_from_id).value_counts().to_dict(),
         }
         if verbose:
             print(f'Segment duration: {self.eeg_recording_duration} s')
             print(f'full_df: {full_df.shape[0]:,} rows (subject x segment) x {full_df.shape[1]} columns')
             print(f'Subjects in full_df: {full_df.index.nunique()}')
             print(f'Subjects lost in the inner join — no EEG: {len(not_in_eeg)}, no clinical data: {len(not_in_participants)}')
+            for title, lost in (('No EEG', not_in_eeg), ('No clinical data', not_in_participants)):
+                if len(lost):
+                    by_site = pd.Series(list(lost)).groupby(pd.Series(list(lost)).map(site_from_id)).apply(list)
+                    for site, ids in by_site.items():
+                        print(f'  {title} — {site} ({len(ids)}): {", ".join(sorted(ids))}')
+            print('Subjects per site in full_df:', summary['subjects_per_site'])
         return summary
 
     # All steps -------------------------------------------------------------

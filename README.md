@@ -86,7 +86,7 @@ Several problems still stand in the way of clinical use:
 
 | Challenge | How EEG-PD-Bench addresses it |
 |-----------|-------------------------------|
-| **Single-center studies:** a model trained at one hospital often loses performance at another | Use data from **two sites** and test models on a site they have never seen (leave-one-site-out) |
+| **Single-center studies:** a model trained at one hospital often loses performance at another | Use data from **five sites** and test models on a site they have never seen (leave-one-site-out) |
 | **No baseline:** it is unclear how much improvement new methods actually bring | Build an **open benchmark** with simple models, publishing the code, data splits and predictions so future work can be measured against them |
 | **Inconsistent methods:** each study processes data and computes features differently | Process all data the **same way**, with **classical features chosen from the literature** rather than from our own data, to avoid overfitting |
 
@@ -114,7 +114,8 @@ How well does a model generalize to **new subjects** from the same data distribu
 How well does a model generalize to **a dataset recorded at a different site**?
 
 - **Leave-One-Dataset-Out (LODO)** evaluation.
-- Transfer between datasets is **not symmetric**, so each direction is reported separately (e.g. `LEMON → Iowa` and `Iowa → LEMON`).
+- Each of the five sites is held out in turn: models are trained on the other four sites and tested on the held-out one (e.g. `{LEMON, Iowa, UNM, UCSD} → Turku`).
+- Transfer between datasets is **not symmetric**, so results are reported separately for every held-out site.
 
 ### 3. Clinical Correlations
 Are the model's predictions related to other subject characteristics?
@@ -149,8 +150,8 @@ A 2-minute recording with 19 electrodes sampled at 250 Hz already contains about
 
 ### Dataset description
 
-- rsEEG features from recordings of **~300 subjects**, each recorded with **19 channels**.
-- Every recording is split into short **10-second segments**, giving roughly **10–20 segments per recording**.
+- rsEEG features from recordings of **399 subjects** (261 PD, 138 HC) from **five sites**, each recorded with the same **19 channels**.
+- Every recording is split into short **10-second segments**. Recording length differs by site, from **6 segments** (UNM) to **up to 33 segments** (Iowa).
 - A fixed set of features is computed **for every segment and every electrode**.
 - Models should also use the **spatial** properties of the features (i.e. differences between electrodes).
 
@@ -162,16 +163,36 @@ A 2-minute recording with 19 electrodes sampled at 250 Hz already contains about
 
 ### Data sources
 
-| Site | Lab / Source | OpenNeuro ID | Notes |
-|------|--------------|--------------|-------|
-| Site 1 | **LEMON** lab, Tel Aviv Sourasky Medical Center (Ichilov) | `ds007526` | 144 subjects (116 PD, 28 HC), openly published by the lab |
-| Site 2 | **University of Iowa** | `ds004584` | Open dataset |
+Subject counts are for subjects that have both clinical data and EEG features.
 
-> **Note:** Raw data and extracted features are **not** included in this repository. Both datasets are available on OpenNeuro under their own terms.
+| Site | Lab / Source | Dataset ID | Subjects with EEG | Segments per subject |
+|------|--------------|------------|-------------------|----------------------|
+| **LEMON** | LEMON lab, Tel Aviv Sourasky Medical Center (Ichilov) | OpenNeuro `ds007526` | 144 (116 PD, 28 HC) | 23 |
+| **Iowa** | University of Iowa | OpenNeuro `ds004584` | 149 (100 PD, 49 HC) | 11–33 |
+| **UNM** | University of New Mexico | OpenNeuro `ds003490` | 50 (25 PD, 25 HC) | 6 |
+| **UCSD** | University of California, San Diego | OpenNeuro `ds002778` | 29 (13 PD, 16 HC) | 17–18 |
+| **Turku** | Turku, Finland | OSF `pehj9` | 27 (7 PD, 20 HC) | 10–15 |
+
+> **Notes**
+> - The dataset IDs are the codes used in the data files. In the analysis each site is referred to by its name; the mapping is defined in `LABS_TO_NAMES` in `src/eeg_data_prep.py`. Turku appears as `turku_osf-pehj9` in the clinical table and as `pehj9` in the EEG features file.
+> - 15 subjects in the clinical table have no EEG features (13 PD from Turku, 2 PD from UCSD) and are excluded when the tables are merged.
+> - The extracted features and the clinical table are included in `data/`. The raw recordings are available from OpenNeuro and OSF under their own terms.
+
+### Site effect
+
+The data exploration found a **strong site effect**: for many features, the differences between sites are larger than the differences between PD and HC. LEMON differs most from the other sites, and part of the pooled PD-vs-HC difference in some features (e.g. signal complexity) comes from the different PD/HC ratios of the sites. This is why every evaluation keeps sites balanced across folds and also tests generalization to unseen sites (see [Evaluation Framework](#evaluation-framework)).
 
 ### Clinical variables
 
-For every subject, the following clinical data is available alongside the EEG features: **sex**, **age**, **disease duration**, **MDS-UPDRS-III** and **MoCA**. **LEDD** is used in the clinical-correlation analysis.
+The clinical table currently includes **sex**, **age**, **MDS-UPDRS-III** and **MoCA**, but their availability differs by site:
+
+| Variable | Available for |
+|----------|---------------|
+| Sex, age | All sites |
+| MoCA | LEMON and Iowa only |
+| MDS-UPDRS-III | PD patients at LEMON, Iowa, UNM and Turku; healthy controls at LEMON and Turku; not available at UCSD |
+
+**Disease duration** and **LEDD** (used in the clinical-correlation analysis) are planned to be added.
 
 ### Features
 
@@ -198,10 +219,10 @@ The package is designed around the following principles:
 
 ```text
 EEG-PD-Bench/
-├── data/          # Feature files and clinical tables (not tracked in git)
-├── images/        # Figures and plots
-├── notebooks/     # Exploration and analysis notebooks
-├── src/           # Shared Python code (data preparation, evaluation, models)
+├── data/            # EEG feature file, clinical table, electrode-to-brain-region map
+├── images/          # Figures and image templates (e.g. the head map used in the EDA)
+├── src/             # Shared Python code (data preparation, evaluation, models)
+├── EEG-EDA.ipynb    # Exploratory data analysis
 ├── requirements.txt
 └── README.md
 ```
@@ -221,7 +242,18 @@ conda activate eeg-pd-bench
 pip install -r requirements.txt
 ```
 
-Place the feature files in the `data/` directory before running the notebooks.
+The data files are already in `data/`. Run the notebooks from the repository root, so that the relative paths (`data/`, `images/`, `src/`) resolve.
+
+To build the unified dataset (one row per subject × segment) in your own code:
+
+```python
+import pandas as pd
+from src.eeg_data_prep import EEGDataPreparer
+
+participants_df = pd.read_csv('data/participants.csv')
+eeg_df = pd.read_csv('data/resting_state_eeg_segment_wise_features_301126.csv')
+full_df = EEGDataPreparer(participants_df, eeg_df).run()
+```
 
 ## Usage (planned API)
 
@@ -234,9 +266,9 @@ from xgboost import XGBClassifier
 from src.data import EEGDataset
 from src.benchmark import Benchmark
 
-# Load features (subject × segment × feature) and targets from both sites
+# Load features (subject × segment × feature) and targets from all sites
 data = EEGDataset.from_files(
-    datasets=["LEMON", "Iowa"],
+    datasets=["LEMON", "Iowa", "UNM", "UCSD", "Turku"],
     target="diagnosis",                 # or "UPDRS_III", "MoCA"
     covariates=["age", "sex", "LEDD"],
 )
@@ -262,8 +294,8 @@ clinical_results = bench.clinical_correlations(subject_results)
 ## Roadmap
 
 - [x] Background research and presentation
-- [ ] Data exploration (both sites)
-- [ ] Data-preparation module (`subject × segment × feature` structure)
+- [ ] Data exploration (all five sites; first full EDA done)
+- [ ] Data-preparation module (`subject × segment × feature` structure; first version in `src/eeg_data_prep.py`)
 - [ ] Subject-generalization pipeline (repeated stratified nested K-fold)
 - [ ] Dataset-generalization pipeline (leave-one-dataset-out)
 - [ ] Clinical-correlation analysis (age, sex, LEDD)
@@ -280,7 +312,7 @@ clinical_results = bench.clinical_correlations(subject_results)
 
 This project is an undergraduate final project at Tel Aviv University, carried out in collaboration with the **LEMON lab** (*Laboratory for Early Markers Of Neurodegeneration*), headed by **Prof. Anat Mirelman**. The lab is part of the Center for the Study of Movement, Cognition and Mobility (CMCM) at the Neurological Institute, Tel Aviv Sourasky Medical Center (Ichilov). It works to identify early markers of aging and neurodegenerative disease and to find measures that can predict their course.
 
-We thank the University of Iowa researchers for making their EEG data openly available on OpenNeuro.
+We thank the researchers of the University of Iowa, the University of New Mexico, the University of California San Diego and the Turku research group for making their EEG data openly available on OpenNeuro and OSF.
 
 ## License
 
