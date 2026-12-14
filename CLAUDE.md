@@ -113,13 +113,17 @@ README.md, LICENSE     # BSD-3-Clause
   `REGION_ORDER`, `ELECTRODES_BY_REGION`, `subjects_df`, `segment_meta`, `subject_means` (time-mean per electrode),
   `subject_region` (time-mean per region), `bh_fdr`, `rank_biserial`, `effect_grid`, `annotated_heatmap`,
   `variance_decomposition`, `kruskal_eta2`, `site_eta_grid`, `residualize_on_age`, `plot_head_map`,
-  `plot_feature_over_time`, `nan_slopes`.
+  `plot_feature_over_time`, `nan_slopes`,
+  `subject_whole` (whole-head mean per subject), `SITE_ORDER`, `consistency` (within-lab PD vs HC table from 7.7.5),
+  `site_correlation_table` (Spearman ρ per lab + within-site average + pooled), `fisher_z_average`, `partial_spearman`
+  (rank-based partial correlation adjusting for age and optionally lab dummies), `MIN_SUBJECTS_PER_CORR` (10).
 
 ## 5. Where we are — status
 
 - [x] Background research and background presentation (Canva).
 - [x] Data-preparation module (`src/eeg_data_prep.py`), generalized to five labs.
 - [x] EDA notebook, sections 1–9, on all five labs (399 subjects) — branch `add-three-labs`.
+- [x] EDA §7.9: EEG features vs UPDRS-III and MoCA within PD (commits `a99034a`, `5d2138f`).
 - [ ] Review and merge `add-three-labs` into `master` (no PR opened yet).
 - [ ] Remaining EDA follow-ups (see §6) — **this is the current working point**.
 - [ ] Modelling pipeline (subject generalization, leave-one-site-out, clinical correlations).
@@ -130,7 +134,9 @@ README.md, LICENSE     # BSD-3-Clause
 7. EEG features: 7.1 missing values, 7.2 QC column, 7.3 distributions, 7.4 variance decomposition (subject / electrode / time),
 7.5 PD vs HC per region and electrode, 7.6 redundancy,
 7.7 site effect (7.7.1 lab profiles, 7.7.2 site vs diagnosis strength, 7.7.3 which lab differs, 7.7.4 is it age?, 7.7.5 does PD vs HC replicate in every lab?, 7.7.6 PCA),
-7.8 region summary + head maps ·
+7.8 region summary + head maps,
+7.9 EEG vs UPDRS-III and MoCA within PD (7.9.1 sample and target per lab, 7.9.2 pre-specified hypotheses, 7.9.3 all features: consistency across labs,
+7.9.4 partial correlation for age and lab, 7.9.5 per brain region, 7.9.6 diagnosis axis vs severity axis) ·
 8. Features over time by sex × group × age decade (8.1 subgroup sizes, 8.2 trajectories, 8.3 within-subject slopes) ·
 9. Summary of findings.
 
@@ -148,6 +154,15 @@ README.md, LICENSE     # BSD-3-Clause
   **LEMON is the outlier lab** (lower complexity and gamma, higher alpha); PCA axis 1 (25% of variance) mainly separates LEMON.
   ~37% of the site effect in HC is explained by age; in PD, adjusting for age barely changes it.
   **The pooled complexity/alpha PD-vs-HC effects are partly inflated by site composition** (e.g. HFD pooled r ≈ −0.36 vs −0.23 within labs, ≈ −0.06 within LEMON).
+- **Severity and cognition within PD (§7.9, descriptive only, not for feature selection):**
+  - **Site effect in the target itself:** PD UPDRS-III median is 11 at Iowa vs 20–23 at the other labs (η² = 0.25); MoCA does not differ between LEMON and Iowa.
+    Within-lab correlations exist for UPDRS-III at LEMON, Iowa, UNM and for MoCA at LEMON, Iowa only (Turku's 7 PD enter pooled only).
+  - **UPDRS-III links are weak and lab-dependent:** best within-site |ρ| ≈ 0.23 (alpha relative power, negative); after adjusting for age + lab only 5/26 features are significant (|ρ| ≈ 0.17–0.21: more theta, less alpha, gamma/theta peak bandwidth).
+    All within-lab significance comes from LEMON. Pooled ρ misleads both ways: inflates HFD (−0.16 pooled vs 0.01 within) and hides alpha (−0.015 pooled vs −0.23 within).
+  - **MoCA links are moderate and consistent:** 13 features significant pooled, 12 after age + lab; strongest is more alpha with better cognition (ρ ≈ 0.35 within labs, 0.29 adjusted, significant in all 13 regions). The theta link (−0.22) is partly age.
+  - No distinct "severity region". Diagnosis axis vs severity axis overlap partly for UPDRS-III (ρ = 0.52 across features), barely for MoCA (ρ = −0.18).
+  - Caveat: `fooof_gamma_bw` is among the strongest correlates but partly sits on the FOOOF bound (12).
+  → Regression will be much harder than classification: compare with baselines (train median; age-only for MoCA) and use leave-one-site-out for regression too.
 - Features are approximately stationary over the recording (negligible drift, no PD vs HC difference in drift) → segments can be treated as repeated measurements of the same subject.
 
 ## 6. Continuing the EDA — open items
@@ -157,13 +172,16 @@ read §9 of the notebook, then ask which item to take on (or suggest the next on
 
 1. **Artifact handling**: decide a QC threshold on `qc_segment_ptp_max_uv` (segments / subjects with median > 200 µV look like artifacts; rates differ by lab) and check how removing them changes the findings.
 2. **Site handling plan**: within-site normalization vs. harmonization (e.g. ComBat); check how the PD vs HC results look without LEMON.
-3. **FOOOF peaks**: imputation vs. a "peak found" indicator; how to treat values sitting on the fitting bounds (bandwidth exactly 1 / 12, centre frequencies at band edges) — possibly ask the lab which bounds were used.
+3. **FOOOF peaks**: imputation vs. a "peak found" indicator; how to treat values sitting on the fitting bounds (bandwidth exactly 1 / 12, centre frequencies at band edges) — ask the lab which bounds were used (more urgent now: `fooof_gamma_bw` is among the strongest correlates of UPDRS-III and MoCA in §7.9).
 4. **Redundant features**: which to drop (one of the 5 relative band powers, highly correlated pairs, the 19 duplicated QC columns).
 5. **Spatial granularity for modelling**: per electrode (513 cols) vs. 13 regions (351) vs. lobe.
 6. **Age and sex** as confounders (stratification / covariates).
 7. **Small labs**: Turku (7 PD) and UCSD (13 PD) — how to report leave-one-site-out results on them.
 8. Optional: merge extreme age decades in `age_bin_label` (e.g. `<50`, `80+`) if subgroups are too small (§8.1).
-9. When disease duration and LEDD are added to the clinical table: describe them in §5 and update §9.
+9. **Questions for the labs / data providers:** why Iowa's UPDRS-III is about half of the others (MDS-UPDRS vs old UPDRS, ON vs OFF medication);
+   whether the 13 Turku PD and 2 UCSD PD without EEG are missing on purpose; whether LEMON's outlier profile is technical (equipment, sampling rate, preprocessing).
+10. **Regression setup** (from §7.9): baselines (train-set median; age-only for MoCA), per-lab reporting, MoCA leave-one-site-out = train on one lab, test on the other.
+11. When disease duration and LEDD are added to the clinical table: describe them in §5 and update §9.
 
 ## 7. Presentations (Canva)
 
